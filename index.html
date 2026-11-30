@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Onchain Text Reader</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&display=swap">
+<style>
+/* VOICE: scholarly, exact, calm — a reading room, not a dashboard.
+   IDEA: a scientific plate of a transaction: the bytes laid out as one ribbon, then the recovered page.
+   PICTURE: a proportional byte ribbon (opcode · length · header · compressed text) labelled with leader lines.
+   COLOUR and TYPE: white page, ink #10131a, carmine for the data, prussian for verification; Literata throughout.
+   LAYOUT: narrow tool column (txid, paste, decode), ribbon across the top of the result, article in a 68ch column. */
+:root{color-scheme:light dark;
+ --bg:light-dark(#ffffff,#0f1217);--ink:light-dark(#10131a,#e8e6e1);--mute:light-dark(#5b606b,#9aa0aa);
+ --rule:light-dark(#dcdde1,#2a2f38);--field:light-dark(#f6f6f7,#171b22);
+ --red:light-dark(#c1121f,#ff6b6b);--blue:light-dark(#0b4f8a,#7ab8f5);--redsoft:light-dark(#f8dadd,#3a1c20);--bluesoft:light-dark(#d8e6f3,#16283b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 Literata,Georgia,serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1100px;margin:0 auto}
+h1{font-size:clamp(30px,4.4vw,46px);line-height:1.05;font-weight:600;margin:0 0 10px;text-wrap:balance}
+.lede{color:var(--mute);max-width:62ch;margin:0 0 26px}
+.tool{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;max-width:820px}
+label{font-size:14px;color:var(--mute);display:block;margin-bottom:6px}
+input,textarea{width:100%;font:16px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);background:var(--field);
+ border:1px solid var(--rule);border-radius:6px;padding:11px 12px}
+textarea{min-height:110px;resize:vertical;word-break:break-all}
+input:focus,textarea:focus,button:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:600 16px Literata,Georgia,serif;min-height:44px;padding:0 20px;border-radius:6px;border:1px solid var(--ink);
+ background:var(--ink);color:var(--bg);cursor:pointer}
+button.ghost{background:transparent;color:var(--ink)}
+.hint{font-size:14px;color:var(--mute);margin:0}
+.hint a{color:var(--blue)}
+.msg{font-size:15px;padding:10px 12px;border-radius:6px;display:none}
+.msg.err{display:block;background:var(--redsoft);color:var(--red)}
+.msg.info{display:block;background:var(--bluesoft);color:var(--blue)}
+#result{display:none;border-top:1px solid var(--rule)}
+.meta{display:flex;flex-wrap:wrap;gap:8px 28px;font-size:15px;margin:0 0 18px}
+.meta b{font-weight:600}
+.badge{font-weight:600;color:var(--blue)}.badge.bad{color:var(--red)}
+.fig{position:relative;height:150px;margin:6px 0 8px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.legend{font-size:14px;color:var(--mute);margin:0 0 30px}
+article{max-width:68ch;margin:0 auto}
+article p{margin:0 0 1em}
+article h2{font-size:22px;line-height:1.2;margin:1.8em 0 .7em;font-weight:600}
+article h3{font-size:17px;margin:1.4em 0 .5em;font-weight:600}
+article .title{font-size:clamp(24px,3vw,32px);line-height:1.15;font-weight:600;margin:0 0 .6em;text-wrap:balance}
+article sup a{color:var(--red);text-decoration:none;font-size:.75em;padding:0 1px}
+article ol{padding-left:2.4em;font-size:15px;line-height:1.55}
+article li{margin:0 0 .55em}
+article li:target,article p:target{background:var(--bluesoft)}
+article .back{font-size:13px;color:var(--blue);text-decoration:none;margin-left:4px}
+.tools2{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 26px}
+code{overflow-wrap:anywhere;font-size:.9em}
+@media(max-width:600px){body{font-size:16px}.fig{height:190px}}
+@media(prefers-reduced-motion:no-preference){#result.show{animation:rise .5s ease-out}@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1}}}
+</style>
+</head>
+<body>
+<section class="band">
+ <div class="wrap">
+  <h1>Read a text stored in a Bitcoin transaction</h1>
+  <p class="lede">This page recovers a text published in an OP_RETURN output in the <code>onchain-text/1</code> format: it extracts the bytes, decompresses them in your browser, and checks them against the SHA-256 recorded with them.</p>
+  <div class="tool">
+   <div>
+    <label for="txid">Transaction ID</label>
+    <input id="txid" spellcheck="false" autocomplete="off" value="f6b4a1ea464200cc5deb933188f09bbfde586dc112762731e3b7f0894af03bec">
+   </div>
+   <div class="row">
+    <button id="fetch" type="button">Fetch and decode</button>
+    <p class="hint">Or open the <a id="hexlink" href="#" rel="noopener">raw transaction on mempool.space</a>, copy it, and paste it below.</p>
+   </div>
+   <div>
+    <label for="hex">Raw transaction hex (from <code>getrawtransaction &lt;txid&gt;</code> on your node, or from an explorer)</label>
+    <textarea id="hex" spellcheck="false" placeholder="0200000000010…"></textarea>
+   </div>
+   <div class="row">
+    <button id="decode" type="button" class="ghost">Decode pasted hex</button>
+    <p class="hint">Everything happens in this page; nothing you paste is sent anywhere.</p>
+   </div>
+   <div id="msg" class="msg" role="status"></div>
+  </div>
+ </div>
+</section>
+
+<section id="result" class="band">
+ <div class="wrap">
+  <div class="meta" id="meta"></div>
+  <div class="fig" id="fig"><svg id="ribbon" role="img" aria-label="Byte layout of the OP_RETURN output"></svg></div>
+  <p class="legend" id="legend"></p>
+  <div class="tools2">
+   <button id="copy" type="button" class="ghost">Copy text</button>
+   <button id="raw" type="button" class="ghost">Show plain text</button>
+  </div>
+  <article id="doc"></article>
+ </div>
+</section>
+
+<script>
+{
+// Minimal pure-JavaScript xz (LZMA2) decoder for single-block xz streams,
+// as produced by Python's lzma / `xz`. Integrity is checked separately (sha256).
+function xzDecode(buf) {
+  const MAGIC = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00];
+  for (let i = 0; i < 6; i++) if (buf[i] !== MAGIC[i]) throw new Error("not xz data");
+  let p = 12;
+  const hsize = (buf[p] + 1) * 4, flags = buf[p + 1];
+  let q = p + 2;
+  const vli = () => { let v = 0, s = 1, b; do { b = buf[q++]; v += (b & 0x7f) * s; s *= 128; } while (b & 0x80); return v; };
+  if (flags & 0x40) vli();
+  if (flags & 0x80) vli();
+  if ((flags & 3) !== 0) throw new Error("unsupported xz filter chain");
+  if (vli() !== 0x21) throw new Error("only LZMA2 is supported");
+  return lzma2(buf, p + hsize);
+}
+
+function lzma2(buf, pos) {
+  let out = new Uint8Array(1 << 16), olen = 0;
+  const grow = n => { if (olen + n > out.length) { const nb = new Uint8Array(Math.max(out.length * 2, olen + n)); nb.set(out.subarray(0, olen)); out = nb; } };
+  let lc = 0, lp = 0, pb = 0, probs = null, state = 0, rep0 = 0, rep1 = 0, rep2 = 0, rep3 = 0;
+  // probability array layout
+  const IS_MATCH = 0, IS_REP = 192, IS_REP_G0 = 204, IS_REP_G1 = 216, IS_REP_G2 = 228,
+    IS_REP0_LONG = 240, POS_SLOT = 432, SPEC_POS = 688, ALIGN = 803,
+    LEN = 819, REP_LEN = 1333, LITERAL = 1847;
+  // len coder: choice(0) choice2(1) low(2..129) mid(130..257) high(258..513)
+  const reset = () => {
+    probs = new Uint16Array(LITERAL + (0x300 << (lc + lp))).fill(1024);
+    state = 0; rep0 = rep1 = rep2 = rep3 = 0;
+  };
+  let range = 0, code = 0, ip = 0;
+  const norm = () => { if (range < 16777216) { range *= 256; code = code * 256 + buf[ip++]; } };
+  const bit = i => {
+    const pr = probs[i], bound = (range >>> 11) * pr;
+    let b;
+    if (code < bound) { range = bound; probs[i] = pr + ((2048 - pr) >>> 5); b = 0; }
+    else { range -= bound; code -= bound; probs[i] = pr - (pr >>> 5); b = 1; }
+    norm();
+    return b;
+  };
+  const tree = (off, n) => { let m = 1; for (let i = 0; i < n; i++) m = (m << 1) + bit(off + m); return m - (1 << n); };
+  const rtree = (off, n) => { let m = 1, s = 0; for (let i = 0; i < n; i++) { const b = bit(off + m); m = (m << 1) + b; s |= b << i; } return s; };
+  const direct = n => { let r = 0; for (let i = 0; i < n; i++) { range = Math.floor(range / 2); let b = 0; if (code >= range) { code -= range; b = 1; } r = r * 2 + b; norm(); } return r; };
+  const len = (base, ps) => {
+    if (!bit(base)) return tree(base + 2 + ps * 8, 3);
+    if (!bit(base + 1)) return 8 + tree(base + 130 + ps * 8, 3);
+    return 16 + tree(base + 258, 8);
+  };
+
+  for (;;) {
+    const c = buf[pos++];
+    if (c === undefined) throw new Error("truncated xz data");
+    if (c === 0) break;
+    if (c === 1 || c === 2) {
+      const size = ((buf[pos] << 8) | buf[pos + 1]) + 1; pos += 2;
+      grow(size); out.set(buf.subarray(pos, pos + size), olen); olen += size; pos += size;
+      continue;
+    }
+    if (c < 0x80) throw new Error("bad LZMA2 chunk");
+    const unpacked = (c & 0x1f) * 65536 + (buf[pos] << 8) + buf[pos + 1] + 1; pos += 2;
+    const packed = ((buf[pos] << 8) | buf[pos + 1]) + 1; pos += 2;
+    const mode = (c >> 5) & 3;
+    if (mode >= 2) { const pr = buf[pos++]; lc = pr % 9; const t = Math.floor(pr / 9); lp = t % 5; pb = Math.floor(t / 5); }
+    if (mode >= 1 || !probs) reset();
+    grow(unpacked);
+    ip = pos + 1; range = 0xffffffff; code = 0;
+    for (let i = 0; i < 4; i++) code = code * 256 + buf[ip++];
+    const end = olen + unpacked, pbMask = (1 << pb) - 1, lpMask = (1 << lp) - 1;
+    while (olen < end) {
+      const ps = olen & pbMask;
+      if (!bit(IS_MATCH + state * 16 + ps)) {
+        const prev = olen ? out[olen - 1] : 0;
+        const base = LITERAL + 0x300 * (((olen & lpMask) << lc) + (prev >> (8 - lc)));
+        let s = 1;
+        if (state >= 7) {
+          let mb = out[olen - rep0 - 1];
+          do {
+            const m = (mb >> 7) & 1; mb <<= 1;
+            const b = bit(base + ((1 + m) << 8) + s);
+            s = (s << 1) | b;
+            if (m !== b) break;
+          } while (s < 0x100);
+        }
+        while (s < 0x100) s = (s << 1) | bit(base + s);
+        out[olen++] = s & 0xff;
+        state = state < 4 ? 0 : state < 10 ? state - 3 : state - 6;
+        continue;
+      }
+      let n;
+      if (bit(IS_REP + state)) {
+        if (!bit(IS_REP_G0 + state)) {
+          if (!bit(IS_REP0_LONG + state * 16 + ps)) {
+            state = state < 7 ? 9 : 11;
+            out[olen] = out[olen - rep0 - 1]; olen++;
+            continue;
+          }
+        } else {
+          let d;
+          if (!bit(IS_REP_G1 + state)) d = rep1;
+          else { if (!bit(IS_REP_G2 + state)) d = rep2; else { d = rep3; rep3 = rep2; } rep2 = rep1; }
+          rep1 = rep0; rep0 = d;
+        }
+        n = len(REP_LEN, ps);
+        state = state < 7 ? 8 : 11;
+      } else {
+        rep3 = rep2; rep2 = rep1; rep1 = rep0;
+        n = len(LEN, ps);
+        state = state < 7 ? 7 : 10;
+        const slot = tree(POS_SLOT + Math.min(n, 3) * 64, 6);
+        let d;
+        if (slot < 4) d = slot;
+        else {
+          const nd = (slot >> 1) - 1;
+          d = (2 | (slot & 1)) * 2 ** nd;
+          if (slot < 14) d += rtree(SPEC_POS + d - slot, nd);
+          else d += direct(nd - 4) * 16 + rtree(ALIGN, 4);
+        }
+        rep0 = d;
+      }
+      n += 2;
+      if (rep0 >= olen) throw new Error("corrupt xz data (distance)");
+      for (let k = 0; k < n && olen < end; k++) { out[olen] = out[olen - rep0 - 1]; olen++; }
+    }
+    pos += packed;
+  }
+  return out.subarray(0, olen);
+}
+
+
+
+
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder("utf-8");
+const esc = s => s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const MAGIC = "onchain-text/1\n";
+let lastText = "", plain = false, layout = null;
+
+function say(text, kind) { const m = $("msg"); m.textContent = text; m.className = "msg " + (kind || ""); }
+function hexToBytes(h) {
+  h = h.replace(/[^0-9a-fA-F]/g, "");
+  if (h.length % 2) throw new Error("hex has an odd number of digits");
+  const b = new Uint8Array(h.length / 2);
+  for (let i = 0; i < b.length; i++) b[i] = parseInt(h.substr(i * 2, 2), 16);
+  return b;
+}
+
+// Parse a raw transaction and return the scriptPubKeys of its outputs.
+function txOutputs(b) {
+  let p = 4;
+  const vi = () => { const f = b[p++]; if (f < 0xfd) return f;
+    if (f === 0xfd) { const v = b[p] | b[p + 1] << 8; p += 2; return v; }
+    if (f === 0xfe) { const v = (b[p] | b[p + 1] << 8 | b[p + 2] << 16) + b[p + 3] * 16777216; p += 4; return v; }
+    throw new Error("varint too large"); };
+  if (b[p] === 0 && b[p + 1] === 1) p += 2;           // segwit marker and flag
+  const nin = vi();
+  for (let i = 0; i < nin; i++) { p += 36; const l = vi(); p += l + 4; }
+  const nout = vi(), outs = [];
+  for (let i = 0; i < nout; i++) { p += 8; const l = vi(); outs.push(b.subarray(p, p + l)); p += l; }
+  if (p > b.length) throw new Error("transaction hex is truncated");
+  return outs;
+}
+
+// Concatenate the data pushes of an OP_RETURN script; report the prefix length.
+function opReturnData(s) {
+  if (s[0] !== 0x6a) return null;
+  let i = 1; const parts = []; let prefix = 1;
+  while (i < s.length) {
+    const op = s[i++]; let n;
+    if (op <= 75) n = op;
+    else if (op === 76) { n = s[i]; i += 1; }
+    else if (op === 77) { n = s[i] | s[i + 1] << 8; i += 2; }
+    else if (op === 78) { n = s[i] + s[i + 1] * 256 + s[i + 2] * 65536 + s[i + 3] * 16777216; i += 4; }
+    else continue;
+    if (!parts.length) prefix = i;
+    parts.push(s.subarray(i, i + n)); i += n;
+  }
+  const len = parts.reduce((a, x) => a + x.length, 0), out = new Uint8Array(len);
+  let k = 0; for (const x of parts) { out.set(x, k); k += x.length; }
+  return { data: out, prefix, script: s.length };
+}
+
+function findPayload(input) {
+  input = input.trim();
+  if (input.startsWith("{")) {                          // getrawtransaction … true (JSON)
+    const j = JSON.parse(input);
+    if (j.hex) input = j.hex;
+    else for (const v of j.vout || []) { const h = v.scriptPubKey && v.scriptPubKey.hex; if (h && h.startsWith("6a")) { input = h; break; } }
+  }
+  const b = hexToBytes(input);
+  const startsWith = (arr, str) => dec.decode(arr.subarray(0, str.length)) === str;
+  if (startsWith(b, MAGIC)) return { data: b, prefix: 0, script: b.length };     // bare payload
+  if (b[0] === 0x6a) { const r = opReturnData(b); if (r && startsWith(r.data, MAGIC)) return r; }  // bare script
+  let outs;
+  try { outs = txOutputs(b); } catch { throw new Error("This doesn't look like a raw transaction, an OP_RETURN script, or an onchain-text payload."); }
+  for (const s of outs) {
+    const r = opReturnData(s);
+    if (r && startsWith(r.data, MAGIC)) return r;
+  }
+  throw new Error("no onchain-text/1 payload found in this data");
+}
+
+async function sha256hex(bytes) {
+  if (!(window.crypto && crypto.subtle)) return null;
+  const d = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(d)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+
+function inline(s) {
+  return esc(s)
+    .replace(/\*([^*\n]+?)\*/g, "<em>$1</em>")
+    .replace(/(?<=\S)\[(\d{1,4})\]/g, '<sup><a href="#n$1" id="r$1">$1</a></sup>');
+}
+
+function render(text, fields) {
+  const blocks = text.replace(/\r/g, "").split(/\n{2,}/).map(x => x.trim()).filter(Boolean);
+  const html = []; let inNotes = false, first = true;
+  for (const blk of blocks) {
+    if (first) { html.push(`<p class="title">${inline(blk)}</p>`); first = false; continue; }
+    if (/^Notes$/i.test(blk)) { inNotes = true; html.push("<h2>Notes</h2>"); continue; }
+    if (inNotes && /^\d+\. /.test(blk)) {
+      html.push("<ol>" + blk.split("\n").map(l => { const m = l.match(/^(\d+)\. (.*)$/);
+        return m ? `<li value="${m[1]}" id="n${m[1]}">${esc(m[2]).replace(/\*([^*\n]+?)\*/g, "<em>$1</em>")} <a class="back" href="#r${m[1]}" aria-label="Back to text">↩</a></li>` : `<li>${inline(l)}</li>`; }).join("") + "</ol>");
+      continue;
+    }
+    inNotes = false;
+    if (/^[A-Z][A-Z \-]{2,40}$/.test(blk) || /^(Bibliography|List of figures.*)$/.test(blk)) { html.push(`<h2>${inline(blk)}</h2>`); continue; }
+    if (/^(Primary|Secondary)$/.test(blk)) { html.push(`<h3>${esc(blk)}</h3>`); continue; }
+    html.push(`<p>${inline(blk).replace(/\n/g, "<br>")}</p>`);
+  }
+  $("doc").innerHTML = html.join("");
+}
+
+function showPlain() { $("doc").innerHTML = `<pre style="white-space:pre-wrap;font:15px/1.55 Literata,Georgia,serif">${esc(lastText)}</pre>`; }
+
+function drawRibbon() {
+  if (!layout) return;
+  const s = $("ribbon"), W = s.clientWidth, H = s.clientHeight, narrow = W < 520;
+  const segs = layout, total = segs.reduce((a, x) => a + x.n, 0);
+  const minW = narrow ? 40 : 110, fixed = segs.filter(x => x.n / total * W < minW);
+  const fixedW = fixed.length * minW, scale = (W - fixedW) / segs.filter(x => !fixed.includes(x)).reduce((a, x) => a + x.n, 0);
+  let x = 0; const y = narrow ? 70 : 54, h = 34; let out = "";
+  segs.forEach((g, i) => {
+    const w = fixed.includes(g) ? minW : g.n * scale;
+    out += `<rect x="${x}" y="${y}" width="${Math.max(w - 2, 1)}" height="${h}" fill="${g.fill}" rx="2"></rect>`;
+    const cx = x + w / 2, up = i % 2 === 0;
+    const ly = up ? y - 14 : y + h + 22, ty = up ? y - 20 : y + h + 36;
+    const anchor = cx < 60 ? "start" : cx > W - 60 ? "end" : "middle";
+    const tx = anchor === "start" ? Math.max(cx - 4, 0) : anchor === "end" ? Math.min(cx + 4, W) : cx;
+    out += `<line x1="${cx}" y1="${up ? y : y + h}" x2="${cx}" y2="${up ? y - 10 : y + h + 10}" stroke="var(--mute)" stroke-width="1"></line>`;
+    out += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" font-size="${narrow ? 12 : 13}" fill="var(--ink)">${esc(narrow ? g.short : g.label)}</text>`;
+    out += `<text x="${tx}" y="${ty + (up ? -15 : 15)}" text-anchor="${anchor}" font-size="12" fill="var(--mute)">${g.n.toLocaleString()} B</text>`;
+    x += w;
+  });
+  s.innerHTML = out;
+}
+const ro = new ResizeObserver(drawRibbon); ro.observe($("fig"));
+
+async function decodeInput(input) {
+  say("");
+  try {
+    const r = findPayload(input);
+    const cut = (() => { for (let i = 0; i < r.data.length - 1; i++) if (r.data[i] === 10 && r.data[i + 1] === 10) return i; return -1; })();
+    if (cut < 0) throw new Error("payload header is malformed");
+    const head = dec.decode(r.data.subarray(0, cut)), body = r.data.subarray(cut + 2);
+    const fields = {}; head.split("\n").slice(1).forEach(l => { const k = l.indexOf(": "); if (k > 0) fields[l.slice(0, k)] = l.slice(k + 2); });
+    let bytes;
+    const encd = (fields["content-encoding"] || "identity").toLowerCase();
+    if (encd === "xz") bytes = xzDecode(body);
+    else if (encd === "gzip" && "DecompressionStream" in window) bytes = new Uint8Array(await new Response(new Blob([body]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+    else if (encd === "identity") bytes = body;
+    else throw new Error("unsupported content-encoding: " + encd);
+    lastText = dec.decode(bytes);
+    const h = await sha256hex(bytes), want = (fields.sha256 || "").toLowerCase();
+    const ok = h && want ? h === want : null;
+    $("meta").innerHTML =
+      `<span><b>Title</b> ${esc(fields.title || "untitled")}</span>` +
+      `<span><b>Size</b> ${body.length.toLocaleString()} B compressed → ${bytes.length.toLocaleString()} B</span>` +
+      `<span class="badge${ok === false ? " bad" : ""}">${ok === true ? "SHA-256 verified" : ok === false ? "SHA-256 does not match" : "SHA-256 not checked"}</span>`;
+    layout = [];
+    if (r.script > r.data.length) {
+      layout.push({ n: 1, label: "OP_RETURN", short: "6a", fill: "var(--ink)" });
+      if (r.prefix > 1) layout.push({ n: r.prefix - 1, label: "push length", short: "len", fill: "var(--mute)" });
+    }
+    layout.push({ n: cut + 2, label: "header", short: "header", fill: "var(--blue)" });
+    layout.push({ n: body.length, label: encd === "identity" ? "text" : encd + "-compressed text", short: encd, fill: "var(--red)" });
+    $("legend").textContent = `The output script is ${r.script.toLocaleString()} bytes: the OP_RETURN opcode, a push length, a readable header (format, title, encoding, hash), then the compressed article that this page decompressed. (The small parts are drawn wider than scale so they stay legible.)`;
+    plain = false; $("raw").textContent = "Show plain text";
+    render(lastText, fields);
+    const res = $("result"); res.style.display = "block"; res.classList.remove("show"); void res.offsetWidth; res.classList.add("show");
+    drawRibbon();
+    res.scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (e) { say(e.message, "err"); }
+}
+
+function setLink() {
+  const t = $("txid").value.trim();
+  $("hexlink").href = /^[0-9a-fA-F]{64}$/.test(t) ? `https://mempool.space/api/tx/${t}/hex` : "https://mempool.space/";
+}
+$("txid").addEventListener("input", setLink); setLink();
+
+$("fetch").addEventListener("click", async () => {
+  const t = $("txid").value.trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(t)) { say("A transaction ID is 64 hexadecimal characters.", "err"); return; }
+  say("Fetching from mempool.space…", "info");
+  try {
+    const r = await fetch(`https://mempool.space/api/tx/${t}/hex`);
+    if (!r.ok) throw new Error(r.status === 404 ? "mempool.space doesn't know this transaction." : "mempool.space answered " + r.status);
+    const h = await r.text(); $("hex").value = h; await decodeInput(h);
+  } catch (e) {
+    say((e instanceof TypeError ? "This page can't reach mempool.space from here. " : e.message + " ") +
+        "Open the raw transaction link above (or run getrawtransaction on your node), copy the hex, paste it below, and press Decode.", "err");
+  }
+});
+$("decode").addEventListener("click", () => { const v = $("hex").value; if (!v.trim()) { say("Paste the raw transaction hex first.", "err"); return; } decodeInput(v); });
+$("copy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(lastText); $("copy").textContent = "Copied"; setTimeout(() => $("copy").textContent = "Copy text", 1500); } catch { say("Your browser blocked copying; use Show plain text and select it.", "err"); } });
+$("raw").addEventListener("click", () => { plain = !plain; $("raw").textContent = plain ? "Show formatted" : "Show plain text"; plain ? showPlain() : render(lastText); });
+}
+</script>
+</body>
+</html>
